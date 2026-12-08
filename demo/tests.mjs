@@ -22,9 +22,39 @@ assert.equal((await app.fetch(req('/demo',{headers:{Cookie:cookie.slice(0,-1)+'z
 assert.equal((await app.fetch(req('/data/records.sqlite3',{headers:{Cookie:cookie}}),env)).status,404);
 assert.equal((await app.fetch(req('/.env',{headers:{Cookie:cookie}}),env)).status,404);
 let calls=0;const originalFetch=globalThis.fetch;
-globalThis.fetch=async(url,init)=>{assert.equal(url.includes('gemini-2.5-flash'),true);assert.equal(init.headers['x-goog-api-key'],'test-api');if(url.endsWith(':countTokens'))return new Response(JSON.stringify({totalTokens:100}));calls++;const body=JSON.parse(init.body);assert.equal(body.generationConfig.maxOutputTokens,2048);return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({facts:'架空',inference:'推論',unknown:'未確認',memo:'見本'})}]}}]}));};
+globalThis.fetch=async(url,init)=>{assert.equal(url.includes('gemini-3.5-flash-lite'),true);assert.equal(init.headers['x-goog-api-key'],'test-api');if(url.endsWith(':countTokens'))return new Response(JSON.stringify({totalTokens:100}));calls++;const body=JSON.parse(init.body);assert.equal(body.generationConfig.maxOutputTokens,2048);assert.deepEqual(body.generationConfig.thinkingConfig,{thinkingLevel:'MINIMAL'});return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({facts:'架空',inference:'推論',unknown:'未確認',memo:'見本'})}]}}]}));};
 const results=await Promise.all(Array.from({length:12},()=>app.fetch(post('/api/generate',JSON.stringify({stage:'memo',prompt:'架空のテスト'}),cookie,s.csrf),env)));
 assert.equal(calls,5);assert.equal(results.filter(r=>r.status===200).length,5);assert.equal(results.filter(r=>r.status===429).length,7);globalThis.fetch=originalFetch;
+// Model migration: verify research/record/memo payloads using fixtures, preserving explicit research-only search.
+const stages={research:['evidence','answer','findings'],memo:['facts','inference','unknown','memo'],record:['r_subject','r_consultation','r_response','r_remarks']};
+const migrationEnv={...env,DB:new DB()};
+let stage;
+let requests=0;
+globalThis.fetch=async(url,init)=>{
+ assert.match(url,/models\/gemini-3\.5-flash-lite:/);
+ const body=JSON.parse(init.body);
+ if(url.endsWith(':countTokens'))return new Response(JSON.stringify({totalTokens:50}));
+ requests++;
+ assert.deepEqual(body.generationConfig.thinkingConfig,{thinkingLevel:'MINIMAL'});
+ assert.equal(body.generationConfig.maxOutputTokens,2048);
+ if(stage==='research')assert.deepEqual(body.tools,[{google_search:{}}]);
+ else{
+  assert.equal(body.tools,undefined);
+  assert.equal(body.generationConfig.responseMimeType,'application/json');
+  assert.deepEqual(body.generationConfig.responseSchema.required,stages[stage]);
+ }
+ const fields=Object.fromEntries(stages[stage].map(k=>[k,'架空の検証値']));
+ return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{thought:true,text:'思考部分'},{text:JSON.stringify(fields)}]}}]}));
+};
+try{
+ for (stage of Object.keys(stages)){
+  const res=await app.fetch(post('/api/generate',JSON.stringify({stage,prompt:'架空のテスト'}),cookie,s.csrf),migrationEnv);
+  assert.equal(res.status,200);const out=await res.json();
+  assert.equal(out.model,'gemini-3.5-flash-lite');assert.equal(out.source,'live');
+  assert.deepEqual(Object.keys(out.fields),stages[stage]);assert.ok(!JSON.stringify(out.fields).includes('思考部分'));
+ }
+ assert.equal(requests,3);
+}finally{globalThis.fetch=originalFetch;}
 const logout=await app.fetch(post('/logout','',cookie),env);assert.match(logout.headers.get('Set-Cookie'),/Max-Age=0/);
 // Test the original DOCX renderer on synthetic data; no real DB is opened.
 const context={window:{},TextEncoder,TextDecoder,Uint8Array,DataView,Blob,atob};vm.createContext(context);vm.runInContext(assets['record-template.js'],context);vm.runInContext(assets['record.js'].slice(assets['record.js'].indexOf('function choiceLine(')),context);

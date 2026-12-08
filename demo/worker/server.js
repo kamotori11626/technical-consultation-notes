@@ -1,4 +1,4 @@
-const MODEL='gemini-2.5-flash', MONTHLY_LIMIT=5;
+const MODEL='gemini-3.5-flash-lite', MONTHLY_LIMIT=5;
 const FIELDS={research:['evidence','answer','findings'],memo:['facts','inference','unknown','memo'],record:['r_subject','r_consultation','r_response','r_remarks']};
 const enc=new TextEncoder();
 async function readLimited(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();throw new Error('body-limit');}chunks.push(value);}const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}return new TextDecoder().decode(bytes);}
@@ -16,7 +16,7 @@ if(!FIELDS[data.stage]||typeof data.prompt!=='string'||!data.prompt.trim()||Obje
 // Reserve before making any paid request. Failure/timeout still consumes a slot.
 if(!await reserve(env.DB,month(),MONTHLY_LIMIT))return reply({error:'今月の実AI利用上限に達しました。見本の確認とDOCX出力は引き続き利用できます。'},429);
 const names=FIELDS[data.stage],instruction='\n次のキーだけを持つJSONオブジェクトを返す。値は日本語の文字列とし、配列にしない：'+JSON.stringify(names)+'。架空の相談デモである。原資料で確認できない事実やURLを作らず、未確認と示す。出力は簡潔にする。';
-const body={contents:[{role:'user',parts:[{text:data.prompt+instruction}]}],generationConfig:{maxOutputTokens:2048,thinkingConfig:{thinkingBudget:0}}};
+const body={contents:[{role:'user',parts:[{text:data.prompt+instruction}]}],generationConfig:{maxOutputTokens:2048,thinkingConfig:{thinkingLevel:'MINIMAL'}}};
 if(data.stage==='research')body.tools=[{google_search:{}}];else Object.assign(body.generationConfig,{responseMimeType:'application/json',responseSchema:{type:'OBJECT',properties:Object.fromEntries(names.map(n=>[n,{type:'STRING'}])),required:names}});
 try{const count=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+MODEL+':countTokens',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},body:JSON.stringify({contents:body.contents}),signal:AbortSignal.timeout(15000)});
 if(!count.ok)return reply({error:'入力の使用量を確認できないため、生成を止めました。'},502);
